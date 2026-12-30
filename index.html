@@ -319,7 +319,7 @@ textarea{min-height:80px;resize:vertical}
       <button class="btn btn-mint" onclick="exportData()" style="margin:0;font-size:13px;">📤 Disa Aktar</button>
       <button class="btn btn-coral" onclick="deleteAllData()" style="margin:0;font-size:13px;">🗑️ Sil</button>
     </div>
-    <button class="btn btn-teal" onclick="openModal('modal-backup')" style="margin-top:8px;">💾 Yedekle / Telefona Aktar</button>
+    <button class="btn btn-teal" onclick="updateBackupLabel();openModal('modal-backup')" style="margin-top:8px;">💾 Yedekle / Telefona Aktar</button>
     <div style="display:none;">
     </div>
   </div>
@@ -424,6 +424,16 @@ textarea{min-height:80px;resize:vertical}
   </div>
 </div>
 
+<div class="modal-overlay" id="modal-backup-reminder">
+  <div class="modal">
+    <div class="modal-handle"></div>
+    <div class="modal-title">💾 Yedek almanın zamanı geldi</div>
+    <p id="backup-reminder-text" style="font-size:14px;line-height:1.6;color:var(--text);margin-bottom:6px;"></p>
+    <p style="font-size:12px;color:var(--muted);margin-bottom:10px;">Yedek dosyasını WhatsApp, Drive ya da e-postana gönderebilirsin.</p>
+    <button class="btn btn-teal" onclick="backupFromReminder()">💾 Şimdi Yedekle ve Paylaş</button>
+    <button class="btn btn-outline" onclick="snoozeBackupReminder()" style="margin-top:8px;">Yarın hatırlat</button>
+  </div>
+</div>
 <!-- YEDEKLEME MODAL -->
 <div class="modal-overlay" id="modal-backup">
   <div class="modal">
@@ -431,7 +441,8 @@ textarea{min-height:80px;resize:vertical}
     <div class="modal-title">💾 Yedekleme ve Aktarma</div>
     <div class="card" style="margin-bottom:10px;">
       <div class="card-title">📤 Tam Yedek Al</div>
-      <p style="font-size:13px;color:var(--muted);margin-bottom:8px;">Tum veriler JSON dosyasi olarak indirilir.</p>
+      <p style="font-size:13px;color:var(--muted);margin-bottom:4px;">Tum veriler tek dosya olarak paylasilir (WhatsApp, Drive, e-posta) ya da indirilir.</p>
+      <p id="backup-last-label" style="font-size:12px;font-weight:800;color:var(--teal2);margin-bottom:8px;"></p>
       <button class="btn btn-teal" onclick="fullBackup()" style="margin-top:0;">💾 Yedek Al (.json)</button>
     </div>
     <div class="card" style="margin-bottom:10px;">
@@ -968,7 +979,7 @@ function renderReport(){
 }
 function updateDataStatsBox(){
   const el=document.getElementById('data-stats-box');
-  if(el)el.innerHTML='📋 <b>'+appointments.length+'</b> randevu · 👥 <b>'+getClients().length+'</b> danisan · 🔒 Veriler cihazda saklanir';
+  if(el)el.innerHTML='📋 <b>'+appointments.length+'</b> randevu · 👥 <b>'+getClients().length+'</b> danisan · 🔒 Veriler cihazda saklanir<br>💾 '+backupLabelText();
 }
 
 // LOCATION
@@ -1604,18 +1615,65 @@ function getAllData(){
     waitlist:JSON.parse(localStorage.getItem('denge_waitlist')||'[]'),
   };
 }
-function fullBackup(){
+async function fullBackup(){
   const data=getAllData();
   const json=JSON.stringify(data,null,2);
   const codeArea=document.getElementById('backup-code-area');
   if(codeArea)codeArea.value=btoa(unescape(encodeURIComponent(json)));
+  const fname='denge-yedek-'+new Date().toLocaleDateString('tr-TR').replace(/\./g,'-')+'.json';
+  // 1) Paylas menusu: WhatsApp / Drive / e-posta
+  try{
+    const file=new File([json],fname,{type:'application/json'});
+    if(navigator.canShare&&navigator.canShare({files:[file]})){
+      await navigator.share({files:[file],title:'Denge yedek',text:'Denge randevu yedegi'});
+      markBackupDone();showToast('Yedek paylasildi!');return;
+    }
+  }catch(err){
+    if(err&&err.name==='AbortError'){showToast('Yedek paylasimi iptal edildi');return;}
+  }
+  // 2) Paylasim desteklenmiyorsa dosya olarak indir
   const blob=new Blob([json],{type:'application/json'});
   const url=URL.createObjectURL(blob);
   const a=document.createElement('a');
-  a.href=url;a.download='denge-yedek-'+new Date().toLocaleDateString('tr-TR').replace(/\./g,'-')+'.json';
+  a.href=url;a.download=fname;
   a.click();URL.revokeObjectURL(url);
-  showToast('Yedek alindi!');
+  markBackupDone();showToast('Yedek indirildi!');
 }
+// ---- Yedek hatirlatma ----
+var BACKUP_KEY='denge_last_backup',BACKUP_SNOOZE_KEY='denge_backup_snooze',BACKUP_DAYS=7;
+function markBackupDone(){
+  try{localStorage.setItem(BACKUP_KEY,String(Date.now()));localStorage.removeItem(BACKUP_SNOOZE_KEY);}catch(e){}
+  closeModal('modal-backup-reminder');updateBackupLabel();try{updateDataStatsBox();}catch(e){}
+}
+function lastBackupTime(){var v=parseInt(localStorage.getItem(BACKUP_KEY)||'0');return v>0?v:0;}
+function backupLabelText(){
+  var t=lastBackupTime();
+  if(!t)return 'Henuz yedek alinmadi';
+  var days=Math.floor((Date.now()-t)/86400000);
+  return 'Son yedek: '+new Date(t).toLocaleDateString('tr-TR')+(days>0?' ('+days+' gun once)':' (bugun)');
+}
+function updateBackupLabel(){var e=document.getElementById('backup-last-label');if(e)e.textContent=backupLabelText();}
+function checkBackupReminder(tries){
+  tries=tries||0;
+  try{
+    if(!appointments.length)return;                       // yedeklenecek veri yok
+    var t=lastBackupTime();
+    if(t&&(Date.now()-t)<BACKUP_DAYS*86400000)return;     // yakin zamanda alindi
+    var sn=parseInt(localStorage.getItem(BACKUP_SNOOZE_KEY)||'0');
+    if(sn&&Date.now()<sn)return;                          // ertelendi
+    var pin=document.getElementById('pin-screen');
+    var busy=(pin&&!pin.classList.contains('hidden'))||document.querySelector('.modal-overlay.open');
+    if(busy){if(tries<8)setTimeout(function(){checkBackupReminder(tries+1);},5000);return;}
+    var m=document.getElementById('backup-reminder-text');
+    if(m)m.textContent=t?('Son yedegin '+Math.floor((Date.now()-t)/86400000)+' gun once alindi. Telefon kaybolursa ya da uygulama silinirse veriler gider.'):'Henuz hic yedek almadin. Telefon kaybolursa ya da uygulama silinirse veriler gider.';
+    openModal('modal-backup-reminder');
+  }catch(e){}
+}
+function snoozeBackupReminder(){
+  try{localStorage.setItem(BACKUP_SNOOZE_KEY,String(Date.now()+24*3600*1000));}catch(e){}
+  closeModal('modal-backup-reminder');showToast('Yarin tekrar hatirlatacagim');
+}
+function backupFromReminder(){closeModal('modal-backup-reminder');fullBackup();}
 function generateBackupCode(){
   const data=getAllData();
   const codeArea=document.getElementById('backup-code-area');
@@ -1653,6 +1711,7 @@ function restoreBackup(event){
         renderStats();renderTodayList();renderUpcoming();renderClients();renderManageList();
         applyBranding();loadSettings();loadLocationInputs();
         showToast('Yedek yuklendi! '+data.appointments?.length+' randevu.');
+        try{localStorage.setItem(BACKUP_KEY,String(Date.now()));}catch(e){}
         closeModal('modal-backup');
       }
     }catch(err){showToast('Dosya okunamadi!');}
@@ -1780,6 +1839,7 @@ if('serviceWorker' in navigator){window.addEventListener('load',function(){navig
 
 init();
 restoreUIState();
+setTimeout(checkBackupReminder,3500);
 
 </script>
 </body>
